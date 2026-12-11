@@ -1,0 +1,58 @@
+# Lab: reproduce the closure-gaming audit from soc-metrics-kpi-notes-poc.py
+# Run:   docker compose -f soc-metrics-kpi-notes-lab.yml up --build
+#        (a one-shot python:3.11-alpine container that generates fixture data,
+#         runs the audit, and exits)
+# Then:  python v5-poc/soc-metrics-kpi-notes-poc.py --audit closures.csv
+#        python v5-poc/soc-metrics-kpi-notes-poc.py --selftest
+# Teardown: docker compose -f soc-metrics-kpi-notes-lab.yml down
+#
+# The generator writes the CSV shape the audit expects: one honest analyst, one
+# mass-closer with 47 identical fast closures sharing a reason code, and a rule
+# whose denominator is below 30.
+
+services:
+  fixture-and-run:
+    image: python:3.11-alpine
+    working_dir: /work
+    volumes:
+      - ./:/work:ro
+      - ./out:/out
+    command: >
+      sh -c "python -c \"
+      import csv, random
+      random.seed(7)
+      rows=[['timestamp','analyst','duration_seconds','reason_code','severity']]
+      for i in range(10):
+          rows.append(['2026-11-04T08:%02d:00'%i,'ashepherd',600+90*i,
+                       ['true-positive','benign-duplicate'][i%2],'medium'])
+      for i in range(47):
+          rows.append(['2026-11-04T09:%02d:00'%(i%60),'jdoe',41,
+                       'benign-duplicate','high'])
+      for i in range(9):
+          rows.append(['2026-11-04T10:%02d:00'%i,'ashepherd',300,
+                       'false-positive','low'])
+      csv.writer(open('/out/closures.csv','w',newline='')).writerows(rows)
+      \" && python /work/v5-poc/soc-metrics-kpi-notes-poc.py --audit /out/closures.csv
+         && python /work/v5-poc/soc-metrics-kpi-notes-poc.py --selftest"
+
+# One-shot setup commands (no docker alternative):
+#
+#   python - <<'EOF'
+#   import csv
+#   rows=[['timestamp','analyst','duration_seconds','reason_code','severity']]
+#   for i in range(10):
+#       rows.append(['2026-11-04T08:%02d:00'%i,'ashepherd',600+90*i,
+#                    ['true-positive','benign-duplicate'][i%2],'medium'])
+#   for i in range(47):
+#       rows.append(['2026-11-04T09:%02d:00'%(i%60),'jdoe',41,
+#                    'benign-duplicate','high'])
+#   for i in range(9):
+#       rows.append(['2026-11-04T10:%02d:00'%i,'ashepherd',300,
+#                    'false-positive','low'])
+#   csv.writer(open('closures.csv','w',newline='')).writerows(rows)
+#   EOF
+#
+# Expected result: the audit prints one [FLAG] line naming jdoe (47 closures,
+# avg 41s, reason 'benign-duplicate' at 100%), one [NOTE] about the sub-30
+# denominator, and mean/p90 info. Feeding the same export with
+# --claimed-mean-hours 6 reproduces the README's mean-hides-the-tail flag.
